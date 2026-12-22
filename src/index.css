@@ -10,6 +10,8 @@
    constant across themes — they already pair with white foreground text. */
 :root {
   --radius: 0.625rem;
+  /* The app's own title bar. Overlays start below it so the window can still be moved and closed. */
+  --titlebar-height: 44px;
 
   --background: #f5f6f8;
   --foreground: #1b1d21;
@@ -37,6 +39,10 @@
   --primary-hover: #106ebe;
   --primary-foreground: #ffffff;
   --success: #107c10;
+  /* Brand colors as text and icons. The fills are too dark to read on dark surfaces. */
+  --primary-text: var(--primary);
+  --success-text: var(--success);
+  --destructive-text: var(--destructive);
   --success-hover: #0e6e0e;
   --success-foreground: #ffffff;
   --destructive: #d13438;
@@ -46,10 +52,26 @@
   --warning-hover: #e67e00;
   --warning-foreground: #ffffff;
 
+  /* Chart series, in a fixed order checked for color-blind separation between
+     neighbors. Don't reorder or add to it; past eight, fold into "other". */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-7: #6a4ce2;
+  --chart-8: #ec4647;
+  --chart-other: #8a919e;
+  --chart-axis: #b4b9c3;
+
   color-scheme: light;
 }
 
 .dark {
+  --primary-text: #6cb8f6;
+  --success-text: #5fc35f;
+  --destructive-text: #f78a8d;
   --background: #212121;
   --foreground: #ffffff;
   --card: #2d2d2d;
@@ -69,6 +91,18 @@
   --border: #404040;
   --input: #404040;
   --ring: #0078d4;
+
+  /* The same eight hues, stepped for dark surfaces. */
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
+  --chart-6: #0aac23;
+  --chart-7: #9887ef;
+  --chart-8: #eb6263;
+  --chart-other: #8f8f8f;
+  --chart-axis: #6a6a6a;
 
   color-scheme: dark;
 }
@@ -96,6 +130,9 @@
   --color-ring: var(--ring);
 
   --color-primary: var(--primary);
+  --text-color-primary: var(--primary-text);
+  --text-color-success: var(--success-text);
+  --text-color-destructive: var(--destructive-text);
   --color-primary-foreground: var(--primary-foreground);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
@@ -112,7 +149,7 @@
 
 @layer base {
   html {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    font-family: 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
       'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
       sans-serif;
     font-size: 14px;
@@ -136,8 +173,25 @@
 /* Custom component styles */
 @layer components {
   .btn {
-    @apply px-4 py-2 border-none rounded cursor-pointer font-medium text-sm
-           transition-all duration-200 relative flex items-center gap-2;
+    @apply px-3.5 py-1.5 border-none rounded-md cursor-pointer font-medium text-sm
+           transition-colors relative inline-flex items-center gap-2 whitespace-nowrap;
+  }
+
+  .btn:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  /* For actions that sit beside a main one: no fill until pointed at. */
+  .btn-ghost {
+    @apply bg-transparent text-foreground;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background-color: var(--accent);
+  }
+
+  .btn-icon {
+    @apply p-1.5;
   }
 
   .table-button {
@@ -190,7 +244,7 @@
   }
 
   .btn-sm {
-    @apply px-2 py-1 text-xs;
+    @apply px-2.5 py-1 text-xs gap-1.5;
   }
 
   .btn-lg {
@@ -214,11 +268,13 @@
 
   .modal-overlay {
     @apply fixed inset-0 flex items-center justify-center z-50;
+    top: var(--titlebar-height);
     background-color: rgba(0, 0, 0, 0.5);
   }
 
   .modal {
-    @apply bg-card text-card-foreground rounded-xl w-11/12 max-w-2xl max-h-screen overflow-y-auto
+    max-height: calc(100vh - var(--titlebar-height) - 2rem);
+    @apply bg-card text-card-foreground rounded-xl w-11/12 max-w-2xl overflow-y-auto
            border border-border
            shadow-[0_20px_25px_-5px_rgba(0,_0,_0,_0.25),_0_10px_10px_-5px_rgba(0,_0,_0,_0.1)];
   }
@@ -267,7 +323,8 @@
   }
 
   .table-data-modal {
-    @apply bg-card text-card-foreground rounded-xl w-11/12 max-w-6xl max-h-screen overflow-y-auto
+    max-height: calc(100vh - var(--titlebar-height) - 2rem);
+    @apply bg-card text-card-foreground rounded-xl w-11/12 max-w-6xl overflow-y-auto
            border border-border
            shadow-[0_20px_25px_-5px_rgba(0,_0,_0,_0.25),_0_10px_10px_-5px_rgba(0,_0,_0,_0.1)] flex flex-col;
   }

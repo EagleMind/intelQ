@@ -16,7 +16,7 @@ IntelQuery sits between you and your database:
 1. You type the question in English.
 2. An AI model (running locally or via OpenRouter) generates the SQL.
 3. You see the generated SQL **before** anything runs.
-4. You click Execute and the results come back as a table.
+4. You click Execute and the results come back as a chart or a table, whichever suits the data. You can switch between them.
 
 You stay in control. The SQL is always shown, the query is gated by a read-only lock by default, and credentials never leave your machine.
 
@@ -46,6 +46,8 @@ You stay in control. The SQL is always shown, the query is gated by a read-only 
 ### Data exploration
 - Sidebar list of tables, refreshed from a cached schema.
 - One-click table browser with pagination, in-page search, and CSV export.
+- Results open as a chart when the data suits one (lines, bars, scatter, spread, or plain numbers), with a Table/Chart switch and controls for what to plot.
+- Queries stop reading at 100,000 rows and offer to load the rest, so `SELECT *` on a huge table can't freeze the app.
 - Result sets paginated at 100 rows per page on the UI so multi-thousand-row queries stay responsive.
 
 ### Database safety
@@ -97,14 +99,14 @@ The app launches as a desktop window.
 npm run tauri build
 ```
 
-Output (Windows): `src-tauri/target/release/intelquery_0.1.0_x64-setup.exe`
+Output (Windows): `src-tauri/target/release/bundle/nsis/IntelQuery_<version>_x64-setup.exe`
 
 ---
 
 ## How to use
 
 ### 1. Connect to a database
-Click **Manage Connections** in the header → **Add Connection**. Enter the database details (the password goes straight to your OS keychain) and click **Save & Connect**. Once connected, the schema is loaded once and reused across the session.
+Open the connection menu next to the app name and choose **Manage connections** → **Add Connection**. Enter the database details (the password goes straight to your OS keychain) and click **Save & Connect**. Once connected, the schema is loaded once and reused across the session.
 
 ### 2. Choose an AI provider
 Click the gear icon in the NLQ panel.
@@ -115,13 +117,13 @@ Click the gear icon in the NLQ panel.
 Type a question in plain English. Use `@tablename` to tell the AI which tables matter — for example *"Show me top 10 @orders by @customer revenue this quarter"*. The AI receives only those tables' schema, which keeps prompts small and answers focused.
 
 ### 4. Review and execute
-The generated SQL is shown with timing and approach metadata. Click **Execute Query** to run it. Results appear in a paginated table you can search, page through, and export to CSV.
+The generated SQL is shown with timing and approach metadata. Click **Execute Query** to run it. Results appear as a chart or a paginated table you can page through and export to CSV.
 
 ### 5. Working with writes
 If you ask the AI for something that produces `INSERT`/`UPDATE`/`DELETE`/`DROP`/etc. while read-only mode is on, you'll get a confirmation modal listing the dangerous operations. You can cancel, or explicitly disable the lock and run.
 
 ### 6. Documenting your schema with annotations
-Click the **Annotate** button in the header to document tables and columns. 
+Click the tag button above the table list (or on a table) to document tables and columns. 
 - **Add descriptions**: explain what each table stores, what columns mean, data types, allowed values, or deprecation notes.
 - **Choose storage mode**:
   - *Local*: keep annotations in IntelQuery only (safe for read-only databases).

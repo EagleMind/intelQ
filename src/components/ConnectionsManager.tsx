@@ -239,7 +239,7 @@ const ConnectionsManager: React.FC<Props> = ({ onClose }) => {
           </p>
         </div>
         <button className="btn btn-primary" onClick={openCreate}>
-          <Plus className="w-4 h-4 mr-2" />
+          <Plus className="w-4 h-4" />
           Add Connection
         </button>
       </div>

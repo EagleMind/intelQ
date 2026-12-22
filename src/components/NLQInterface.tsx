@@ -1,20 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  MessageSquare,
-  Play,
-  Copy,
-  Download,
-  RefreshCw,
-  Zap,
-  Turtle,
-  Settings,
-  Lock,
-  Unlock,
-  ShieldAlert,
-  Sparkles,
   BookmarkCheck,
   BookmarkPlus,
-  Code2,
+  Copy,
+  Eraser,
+  Lock,
+  PencilLine,
+  Play,
+  Plus,
+  Settings,
+  ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { generateSql, parseTableTags, NotSqlRequestError } from '../services/llm';
@@ -24,19 +20,27 @@ import { useSavedQuestions } from '../store/SavedQuestionsContext';
 import AiProviderForm from './AiProviderForm';
 import SavedMatchCard from './saved/SavedMatchCard';
 import SavedQuestionsPanel from './saved/SavedQuestionsPanel';
+import SavedShortcuts from './saved/SavedShortcuts';
+import QuestionIdeas from './QuestionIdeas';
+import { suggestQuestions, tablesInSql } from '../utils/questionIdeas';
 import HelpCard, { type HelpKind } from './HelpCard';
+import ResultsView, { formatMs, type ResultData } from './results/ResultsView';
 import { SQLSafetyAnalyzer } from '../utils/sqlSafetyAnalyzer';
 import { NEAR_MATCH, type QuestionMatch } from '../utils/questionMatch';
-import type { QueryResult, Row, SavedQuestion, SavedQuestionSource, TableColumn } from '../types/api';
+import type { SavedQuestion, SavedQuestionSource } from '../types/api';
 import '../index.css';
 
-const PAGE_SIZE = 100;
+/**
+ * Rows read before stopping, so `SELECT *` on a huge table can't exhaust memory.
+ * The result says it was cut short and offers to load the rest.
+ */
+const MAX_ROWS = 100_000;
 
-interface PerformanceMetrics {
-  approach: 'strategic' | 'traditional';
-  tablesUsed: string[] | 'all';
-  estimatedTokens: number;
-  generationMs: number;
+/** How the current AI draft was made. */
+interface DraftInfo {
+  /** Tables whose columns the AI was given; empty means all of them. */
+  tables: string[];
+  ms: number;
   provider: string;
 }
 
@@ -55,6 +59,8 @@ interface RunOpts {
   savedId?: string;
   /** The phrasing that led to this saved question, if it differs. */
   alias?: string;
+  /** The question being answered, shown above the result. */
+  title?: string;
 }
 
 const csvEscape = (v: string) =>
@@ -62,22 +68,19 @@ const csvEscape = (v: string) =>
 
 const cellText = (v: string | null) => (v === null ? 'NULL' : v);
 
-const formatMs = (ms: number): string => {
-  if (ms < 1) return '< 1 ms';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(2)} s`;
-};
-
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 const isSubmitKey = (e: React.KeyboardEvent) => e.key === 'Enter' && (e.ctrlKey || e.metaKey);
 
-const NLQInterface: React.FC = () => {
+interface Props {
+  onOpenConnections: () => void;
+}
+
+const NLQInterface: React.FC<Props> = ({ onOpenConnections }) => {
   const {
     status,
     tables: availableTables,
     schema,
-    refreshSchema,
     readOnlyLock,
     setReadOnlyLock,
     setStatusMessage,
@@ -100,20 +103,19 @@ const NLQInterface: React.FC = () => {
   const [help, setHelp] = useState<{ kind: HelpKind; text: string; near: QuestionMatch[] } | null>(null);
   const [showSaved, setShowSaved] = useState(false);
 
-  const [queryColumns, setQueryColumns] = useState<TableColumn[]>([]);
-  const [queryRows, setQueryRows] = useState<Row[]>([]);
-  const [queryMeta, setQueryMeta] = useState<{
-    success: boolean;
-    message?: string;
-    rowCount: number;
-    executionMs: number;
-  } | null>(null);
-  const [page, setPage] = useState(0);
+  /** `sql` is what produced it, which may differ from the editor by now. */
+  const [result, setResult] = useState<(ResultData & { sql: string }) | null>(null);
+  const questionRef = useRef<HTMLTextAreaElement>(null);
+  const answerRef = useRef<HTMLElement>(null);
+  /** After a run the SQL folds to one line; this opens it again. */
+  const [sqlOpen, setSqlOpen] = useState(false);
 
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [filteredSuggestions, setFilteredSuggestions] = useState<string[]>([]);
   const [activeSuggestion, setActiveSuggestion] = useState(0);
-  const [performanceMetrics, setPerformanceMetrics] = useState<PerformanceMetrics | null>(null);
+  const [draftInfo, setDraftInfo] = useState<DraftInfo | null>(null);
+  /** The question the SQL in the editor was drafted for. */
+  const [draftQuestion, setDraftQuestion] = useState('');
   const [showSettings, setShowSettings] = useState(false);
 
   const { config, aiReady } = useAiSettings();
@@ -158,7 +160,8 @@ const NLQInterface: React.FC = () => {
     setDraftOrigin(origin);
     setLoadedSavedId(savedId);
     setSaveName(null);
-    if (origin !== 'ai') setPerformanceMetrics(null);
+    if (origin !== 'ai') setDraftInfo(null);
+    if (!sql.trim()) setDraftQuestion('');
   };
 
   const clearDraft = () => {
@@ -166,7 +169,8 @@ const NLQInterface: React.FC = () => {
     setDraftOrigin(inputMode === 'sql' ? 'manual' : null);
     setLoadedSavedId(null);
     setSaveName(null);
-    setPerformanceMetrics(null);
+    setDraftInfo(null);
+    setDraftQuestion('');
   };
 
   /** Flip the main input between "ask in English" and "write SQL". Both keep their text. */
@@ -206,13 +210,10 @@ const NLQInterface: React.FC = () => {
       loadDraft(sql, 'ai', keepSavedId);
       saved.logAiDraft();
 
-      const approach: 'strategic' | 'traditional' =
-        taggedTables.length > 0 ? 'strategic' : 'traditional';
-      setPerformanceMetrics({
-        approach,
-        tablesUsed: taggedTables.length > 0 ? taggedTables : 'all',
-        estimatedTokens: taggedTables.length > 0 ? 1500 : 3000,
-        generationMs,
+      setDraftQuestion(text);
+      setDraftInfo({
+        tables: taggedTables,
+        ms: generationMs,
         provider:
           config.provider === 'lmstudio' ? 'LM Studio'
           : config.provider === 'claude' ? 'Claude Code'
@@ -232,8 +233,8 @@ const NLQInterface: React.FC = () => {
     }
   };
 
-  const handleAsk = async (opts: { skipSaved?: boolean } = {}) => {
-    const text = naturalQuery.trim();
+  const handleAsk = async (opts: { skipSaved?: boolean; text?: string } = {}) => {
+    const text = (opts.text ?? naturalQuery).trim();
     if (!text) {
       setStatusMessage('Enter a question first');
       return;
@@ -258,40 +259,70 @@ const NLQInterface: React.FC = () => {
     await generateWithAi(text);
   };
 
+  const askIdea = (text: string) => {
+    setInputMode('ask');
+    setNaturalQuery(text);
+    void handleAsk({ text });
+  };
+
+  /** Back to an empty question, with nothing left over from the last one. */
+  const newQuestion = () => {
+    clearCards();
+    setResult(null);
+    setNaturalQuery('');
+    loadDraft('', 'manual');
+    setDraftOrigin(null);
+    setInputMode('ask');
+    // The input may only exist after this render.
+    requestAnimationFrame(() => questionRef.current?.focus());
+  };
+
   // ---------------------------------------------------------------------------
   // Run: every path (AI draft, edited draft, your SQL, saved question) goes
   // through executeGuarded so the safety analyzer + read-only lock always run.
   // ---------------------------------------------------------------------------
 
-  const runQuery = async (sql: string): Promise<boolean> => {
+  const runQuery = async (sql: string, title: string, loadAll = false): Promise<boolean> => {
     setIsExecuting(true);
     setLoading(true);
-    setPage(0);
+    // Only reads are capped: a write's RETURNING rows can't be fetched again.
+    const maxRows = loadAll || !SQLSafetyAnalyzer.isReadOnly(sql) ? undefined : MAX_ROWS;
     const t0 = performance.now();
     try {
-      const raw: QueryResult = await api.execute(sql.trim());
+      const raw = await api.execute(sql.trim(), maxRows);
       const executionMs = performance.now() - t0;
-      const cols = raw.columns ?? [];
       const rows = raw.rows ?? [];
-      setQueryColumns(cols);
-      setQueryRows(rows);
-      setQueryMeta({
+      const rowCount = raw.row_count ?? rows.length;
+      setResult({
+        sql,
+        title,
         success: raw.success,
         message: raw.message,
-        rowCount: raw.row_count ?? rows.length,
+        rowCount,
         executionMs,
+        truncated: raw.truncated ?? false,
+        columns: raw.columns ?? [],
+        rows,
       });
+      setSqlOpen(false);
       setStatusMessage(
         raw.success
-          ? `Query executed in ${formatMs(executionMs)} (${raw.row_count ?? rows.length} rows)`
+          ? `Query executed in ${formatMs(executionMs)} (${raw.truncated ? 'first ' : ''}${rowCount.toLocaleString('en-US')} ${rowCount === 1 ? 'row' : 'rows'})`
           : raw.message ?? 'Query failed'
       );
       return raw.success;
     } catch (e) {
-      const executionMs = performance.now() - t0;
-      setQueryColumns([]);
-      setQueryRows([]);
-      setQueryMeta({ success: false, message: String(e), rowCount: 0, executionMs });
+      setResult({
+        sql,
+        title,
+        success: false,
+        message: String(e),
+        rowCount: 0,
+        executionMs: performance.now() - t0,
+        truncated: false,
+        columns: [],
+        rows: [],
+      });
       setStatusMessage(`Error: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     } finally {
@@ -301,7 +332,7 @@ const NLQInterface: React.FC = () => {
   };
 
   const runAndRecord = async (sql: string, opts?: RunOpts) => {
-    const ok = await runQuery(sql);
+    const ok = await runQuery(sql, opts?.title?.trim() ?? '');
     if (ok && opts?.savedId) await saved.recordRun(opts.savedId, opts.alias);
   };
 
@@ -319,9 +350,11 @@ const NLQInterface: React.FC = () => {
   };
 
   const handleExecute = () => {
-    const opts: RunOpts | undefined =
-      draftOrigin === 'saved' && loadedSavedId ? { savedId: loadedSavedId } : undefined;
-    executeGuarded(sqlDraft, opts);
+    executeGuarded(sqlDraft, {
+      savedId: draftOrigin === 'saved' && loadedSavedId ? loadedSavedId : undefined,
+      // SQL changed by hand in the SQL tab no longer answers the question it came from.
+      title: inputMode === 'sql' && draftOrigin !== 'saved' ? '' : loadedSaved?.question ?? draftQuestion,
+    });
   };
 
   /** Run a saved question. One saved without SQL yet goes to the AI with its question. */
@@ -344,7 +377,7 @@ const NLQInterface: React.FC = () => {
 
     loadDraft(q.sql, 'saved', q.id);
     const alias = phrasing && !sameText(phrasing, q.question) ? phrasing : undefined;
-    executeGuarded(q.sql, { savedId: q.id, alias });
+    executeGuarded(q.sql, { savedId: q.id, alias, title: q.question });
   };
 
   /** Open a saved question (its question and its SQL) without running it. */
@@ -441,12 +474,15 @@ const NLQInterface: React.FC = () => {
       return;
     }
     const afterAt = beforeCursor.substring(atIndex + 1);
-    if (afterAt.includes(' ') || afterAt.length === 0) {
+    if (afterAt.includes(' ')) {
       setShowSuggestions(false);
       return;
     }
     const filter = afterAt.toLowerCase();
+    // "@user" should offer users before adminUsers: names starting with it first, shortest first.
+    const rank = (t: string) => (t.toLowerCase().startsWith(filter) ? 0 : 1000) + t.length;
     const matches = availableTables.filter(t => t.toLowerCase().includes(filter));
+    if (filter) matches.sort((a, b) => rank(a) - rank(b));
     if (matches.length > 0) {
       setFilteredSuggestions(matches);
       setActiveSuggestion(0);
@@ -487,6 +523,11 @@ const NLQInterface: React.FC = () => {
     }
   };
 
+  // In a short window the answer can start below the fold; bring it into view.
+  useEffect(() => {
+    if (result) answerRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [result]);
+
   const copySQL = () => {
     if (!sqlDraft) return;
     navigator.clipboard.writeText(sqlDraft);
@@ -494,10 +535,10 @@ const NLQInterface: React.FC = () => {
   };
 
   const exportResults = () => {
-    if (queryRows.length === 0) return;
+    if (!result || result.rows.length === 0) return;
     const csv = [
-      queryColumns.map(c => csvEscape(c.name)).join(','),
-      ...queryRows.map(row => row.map(c => csvEscape(cellText(c))).join(',')),
+      result.columns.map(c => csvEscape(c.name)).join(','),
+      ...result.rows.map(row => row.map(c => csvEscape(cellText(c))).join(',')),
     ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -506,22 +547,12 @@ const NLQInterface: React.FC = () => {
     a.download = 'query_results.csv';
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMessage('Results exported');
+    setStatusMessage(
+      result.truncated
+        ? `Exported the first ${result.rowCount.toLocaleString('en-US')} rows — load all rows to export everything`
+        : 'Results exported'
+    );
   };
-
-  const clearResults = () => {
-    setQueryRows([]);
-    setQueryColumns([]);
-    setQueryMeta(null);
-    clearDraft();
-  };
-
-  // Paginate the rendered rows so huge result sets don't freeze the UI.
-  const totalPages = Math.max(1, Math.ceil(queryRows.length / PAGE_SIZE));
-  const visibleRows = useMemo(() => {
-    const start = page * PAGE_SIZE;
-    return queryRows.slice(start, start + PAGE_SIZE);
-  }, [queryRows, page]);
 
   const canAsk = dbConnected && hasQuestion && !isGenerating;
   const canExecute = dbConnected && hasSql && !isExecuting;
@@ -529,15 +560,21 @@ const NLQInterface: React.FC = () => {
   const draftLabel = (() => {
     switch (draftOrigin) {
       case 'ai':
-        return loadedSaved ? `SQL drafted by AI for “${loadedSaved.question}”` : 'SQL drafted by AI — edit it if needed';
+        return 'Drafted by AI';
       case 'edited':
-        return loadedSaved ? `Edited SQL for “${loadedSaved.question}”` : 'Edited SQL';
+        return 'Edited SQL';
       case 'saved':
-        return loadedSaved ? `Saved question: ${loadedSaved.question}` : 'Saved question';
+        return 'Saved SQL';
       default:
-        return loadedSaved ? `SQL for “${loadedSaved.question}”` : 'Your SQL';
+        return 'Your SQL';
     }
   })();
+
+  const draftDetail = draftInfo && draftOrigin === 'ai'
+    ? `${draftInfo.provider}, ${formatMs(draftInfo.ms)}, looked at ${
+        draftInfo.tables.length > 0 ? draftInfo.tables.join(', ') : 'all tables'
+      }`
+    : loadedSaved?.question === naturalQuery.trim() ? undefined : loadedSaved?.question;
 
   // ---------------------------------------------------------------------------
   // Render pieces
@@ -545,22 +582,23 @@ const NLQInterface: React.FC = () => {
 
   const saveButton = canSave && saveName === null && (
     <button
-      className="btn btn-secondary"
+      className="btn btn-ghost"
       onClick={startSave}
       title={hasSql ? 'Keep this question and its SQL — next time it runs without AI' : 'Keep this question for later'}
     >
-      <BookmarkPlus className="w-4 h-4 mr-2" />
-      {loadedSaved ? 'Save changes' : 'Save question'}
+      <BookmarkPlus className="w-4 h-4" />
+      {loadedSaved ? 'Save changes' : 'Save'}
     </button>
   );
 
   const saveForm = saveName !== null && (
-    <div className="mt-3 pt-3 border-t border-border">
-      <label className="text-xs text-muted-foreground block mb-1">
-        Name this question (how you'd ask it){hasSql ? ' — its SQL is saved with it' : ''}
+    <div className="p-3 border-t border-border">
+      <label className="text-xs text-muted-foreground block mb-1" htmlFor="save-name">
+        Name it the way you'd ask it
       </label>
       <input
-        className="w-full bg-card border border-border rounded-lg px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary"
+        id="save-name"
+        className="w-full bg-card border border-input rounded-md px-3 py-1.5 text-sm text-foreground focus:outline-none focus:border-primary"
         value={saveName}
         onChange={e => setSaveName(e.target.value)}
         onKeyDown={e => {
@@ -585,30 +623,140 @@ const NLQInterface: React.FC = () => {
             Save
           </button>
         )}
-        <button className="btn btn-secondary btn-sm" onClick={() => setSaveName(null)}>
+        <button className="btn btn-ghost btn-sm" onClick={() => setSaveName(null)}>
           Cancel
         </button>
       </div>
     </div>
   );
 
-  const modeSwitch = (
+  const box = 'bg-card border border-input rounded-xl shadow-sm focus-within:border-primary transition-colors';
+  /** Grows with its text instead of holding empty lines. */
+  const textarea =
+    'block w-full bg-transparent px-4 py-3 text-foreground placeholder:text-muted-foreground resize-none field-sizing-content focus:outline-none';
+
+  const showDraftBelow = inputMode === 'ask' && draftOrigin !== null;
+  const busy = isExecuting || isGenerating;
+
+  const modeTab = (mode: InputMode, label: string) => (
     <button
-      className="text-xs text-muted-foreground hover:text-foreground hover:underline inline-flex items-center gap-1 disabled:opacity-50"
-      onClick={() => switchMode(inputMode === 'ask' ? 'sql' : 'ask')}
+      className={`px-3 py-1 text-sm rounded-md cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+        inputMode === mode ? 'bg-card text-foreground font-medium shadow-sm' : 'text-muted-foreground enabled:hover:text-foreground'
+      }`}
+      aria-pressed={inputMode === mode}
+      onClick={() => inputMode !== mode && switchMode(mode)}
       disabled={!dbConnected}
-      title={inputMode === 'ask' ? 'Advanced: type SQL yourself' : 'Go back to asking in plain English'}
     >
-      {inputMode === 'ask' ? <Code2 className="w-3 h-3" /> : <MessageSquare className="w-3 h-3" />}
-      {inputMode === 'ask' ? 'Write SQL instead' : 'Ask in plain English instead'}
+      {label}
     </button>
   );
 
-  /** The SQL editor — always editable. Main input in SQL mode, the draft below the question in ask mode. */
+  /** What applies to any question, along the bottom of whichever box is the main input. */
+  const inputTools = (
+    <>
+      <div className="flex p-0.5 rounded-lg bg-secondary mr-1" role="group" aria-label="How to ask">
+        {modeTab('ask', 'Ask')}
+        {modeTab('sql', 'SQL')}
+      </div>
+      <button
+        className={`btn btn-ghost ${readOnlyLock ? '' : 'text-destructive'}`}
+        onClick={toggleLock}
+        aria-pressed={readOnlyLock}
+        title={
+          readOnlyLock
+            ? 'Nothing can change your data. Click to allow changes.'
+            : 'Queries can change your data. Click to block changes.'
+        }
+      >
+        {readOnlyLock ? <Lock className="w-4 h-4 text-success" /> : <PencilLine className="w-4 h-4" />}
+        {readOnlyLock ? 'Read-only' : 'Changes allowed'}
+      </button>
+      <button className="btn btn-ghost" onClick={() => setShowSaved(true)} disabled={!dbConnected}>
+        <BookmarkCheck className="w-4 h-4" />
+        Saved
+      </button>
+      <button
+        className="btn btn-ghost btn-icon"
+        onClick={() => setShowSettings(true)}
+        title="AI provider settings"
+        aria-label="AI provider settings"
+      >
+        <Settings className="w-4 h-4" />
+      </button>
+    </>
+  );
+
+  const newQuestionButton = result && (
+    <button className="btn btn-ghost" onClick={newQuestion} disabled={busy} title="New question" aria-label="New question">
+      <Plus className="w-4 h-4" />
+      <span className="max-lg:hidden">New question</span>
+    </button>
+  );
+
+  const copyButton = (
+    <button className="btn btn-ghost btn-icon" onClick={copySQL} disabled={!hasSql} title="Copy SQL" aria-label="Copy SQL">
+      <Copy className="w-4 h-4" />
+    </button>
+  );
+
+  const questionBox = (
+    <div className={box}>
+      <div className="relative">
+        <textarea
+          ref={questionRef}
+          className={`${textarea} max-h-[30vh] ${result ? 'text-base' : 'text-lg min-h-24'}`}
+          placeholder="Ask in your own words. Type @ to name a table."
+          aria-label="Your question"
+          value={naturalQuery}
+          onChange={handleInputChange}
+          onKeyDown={handleKeyDown}
+          disabled={!dbConnected}
+          rows={1}
+          autoFocus
+        />
+        {showSuggestions && filteredSuggestions.length > 0 && (
+          <div className="absolute top-full left-2 w-80 max-w-[calc(100%-1rem)] mt-1 bg-popover border border-border rounded-lg max-h-64 overflow-y-auto z-20 shadow-xl">
+            {filteredSuggestions.map((table, idx) => (
+              <div
+                key={table}
+                ref={idx === activeSuggestion ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                className={`px-3 py-1.5 cursor-pointer flex items-center gap-2 ${idx === activeSuggestion ? 'bg-accent' : ''}`}
+                onMouseEnter={() => setActiveSuggestion(idx)}
+                onClick={() => handleSuggestionSelect(table)}
+              >
+                <span className="text-sm text-foreground truncate">{table}</span>
+                {idx === activeSuggestion && (
+                  <span className="ml-auto text-xs text-muted-foreground shrink-0">Press Enter</span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="flex items-center gap-1 px-2 pb-2 flex-wrap">
+        {inputTools}
+        <span className="flex-1" />
+        {newQuestionButton}
+        {/* Before any SQL exists, Save sits here; afterwards it moves next to Run. */}
+        {!showDraftBelow && saveButton}
+        <button
+          className="btn btn-primary ml-1 px-5"
+          onClick={() => void handleAsk()}
+          disabled={!canAsk}
+          title="Checks your saved questions first, then asks the AI (Ctrl+Enter)"
+        >
+          {isGenerating ? 'Drafting SQL...' : 'Ask'}
+        </button>
+      </div>
+      {!showDraftBelow && saveForm}
+    </div>
+  );
+
+  /** Always editable. The main input in SQL mode, the draft below the question in ask mode. */
   const sqlEditor = (
-    <div className="bg-surface-inset border border-border rounded-lg p-3">
+    <div className={box}>
       <textarea
-        className="w-full bg-transparent text-sm text-foreground font-mono resize-y focus:outline-none min-h-[7rem] placeholder:text-muted-foreground/70"
+        className={`${textarea} font-mono text-[13px] leading-relaxed ${inputMode === 'sql' ? 'min-h-24' : ''} ${result ? 'max-h-[26vh]' : 'max-h-[45vh]'}`}
         value={sqlDraft}
         onChange={e => handleSqlChange(e.target.value)}
         onKeyDown={e => {
@@ -618,261 +766,192 @@ const NLQInterface: React.FC = () => {
           }
         }}
         placeholder="SELECT ..."
+        aria-label="SQL"
+        rows={1}
         spellCheck={false}
         disabled={!dbConnected}
         autoFocus={inputMode === 'sql'}
       />
-      {draftOrigin === 'ai' && performanceMetrics && (
-        <div className="mt-3 pt-3 border-t border-border text-xs text-muted-foreground grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div>
-            <span className="text-muted-foreground">Approach:</span>{' '}
-            {performanceMetrics.approach}
-          </div>
-          <div>
-            <span className="text-muted-foreground">Tables:</span>{' '}
-            {Array.isArray(performanceMetrics.tablesUsed)
-              ? performanceMetrics.tablesUsed.join(', ')
-              : performanceMetrics.tablesUsed}
-          </div>
-          <div>
-            <span className="text-muted-foreground">Tokens (est):</span>{' '}
-            {performanceMetrics.estimatedTokens.toLocaleString()}
-          </div>
-          <div>
-            <span className="text-muted-foreground">Provider:</span>{' '}
-            {performanceMetrics.provider}
-          </div>
-          <div className="sm:col-span-2">
-            <span className="text-muted-foreground">Generated in:</span>{' '}
-            <span className="text-foreground font-medium">
-              {formatMs(performanceMetrics.generationMs)}
-            </span>
-          </div>
-        </div>
-      )}
-      <div className="flex gap-2 mt-3 flex-wrap items-center">
-        <button className="btn btn-success" onClick={handleExecute} disabled={!canExecute} title="Ctrl+Enter">
-          <Play className="w-4 h-4 mr-2" />
-          {isExecuting ? 'Running...' : 'Run'}
+      <div className="flex items-center gap-1 px-2 pb-2 flex-wrap">
+        {inputMode === 'sql' && inputTools}
+        <span className="flex-1" />
+        {inputMode === 'sql' && newQuestionButton}
+        {copyButton}
+        <button
+          className="btn btn-ghost btn-icon"
+          onClick={clearDraft}
+          disabled={!hasSql && inputMode === 'sql'}
+          title="Clear SQL"
+          aria-label="Clear SQL"
+        >
+          <Eraser className="w-4 h-4" />
         </button>
         {saveButton}
-        <button className="btn btn-secondary" onClick={copySQL} disabled={!hasSql}>
-          <Copy className="w-4 h-4 mr-2" />
-          Copy SQL
+        <button className="btn btn-success ml-1 px-5" onClick={handleExecute} disabled={!canExecute} title="Ctrl+Enter">
+          <Play className="w-4 h-4" />
+          {isExecuting ? 'Running...' : 'Run'}
         </button>
-        <button className="btn btn-secondary" onClick={clearDraft} disabled={!hasSql && inputMode === 'sql'}>
-          Clear
-        </button>
-        {inputMode === 'sql' && <span className="ml-auto">{modeSwitch}</span>}
       </div>
       {saveForm}
-      {!saved.available && (hasSql || hasQuestion) && (
-        <div className="mt-2 text-xs text-muted-foreground">
+      {!saved.available && dbConnected && (hasSql || hasQuestion) && (
+        <div className="px-4 pb-3 text-xs text-muted-foreground">
           Connect through a saved connection to keep questions for later.
         </div>
       )}
     </div>
   );
 
-  const showDraftBelow = inputMode === 'ask' && draftOrigin !== null;
+  const draftTitle = (
+    <>
+      {draftOrigin === 'saved' ? (
+        <BookmarkCheck className="w-4 h-4 text-primary shrink-0" />
+      ) : draftOrigin === 'ai' ? (
+        <Sparkles className="w-4 h-4 text-primary shrink-0" />
+      ) : (
+        <PencilLine className="w-4 h-4 text-muted-foreground shrink-0" />
+      )}
+      <span className="text-sm font-semibold text-foreground whitespace-nowrap">{draftLabel}</span>
+    </>
+  );
+
+  /** The answer on screen came from exactly this SQL, so the answer gets the room. */
+  const sqlFolded =
+    inputMode === 'ask' && !sqlOpen && saveName === null && !!result?.success && result.sql.trim() === sqlDraft.trim();
+
+  const sqlSection = sqlFolded ? (
+    <section className="flex items-center gap-2 pl-4 min-w-0">
+      {draftTitle}
+      <button
+        className="flex-1 min-w-0 truncate text-left font-mono text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+        onClick={() => setSqlOpen(true)}
+        title="Show and edit the SQL"
+      >
+        {sqlDraft.replace(/\s+/g, ' ').trim()}
+      </button>
+      <button className="btn btn-ghost btn-sm" onClick={() => setSqlOpen(true)}>
+        <PencilLine className="w-4 h-4" />
+        Edit SQL
+      </button>
+      {saveButton}
+      {copyButton}
+    </section>
+  ) : (
+    <section>
+      <div className="flex items-center gap-2 mb-2 pl-1 min-w-0">
+        {draftTitle}
+        {draftDetail && (
+          <span className="text-xs text-muted-foreground truncate" title={draftDetail}>
+            {draftDetail}
+          </span>
+        )}
+      </div>
+      {sqlEditor}
+    </section>
+  );
+
+  const answeredTables = useMemo(() => (result ? tablesInSql(result.sql) : []), [result]);
+  const ideas = useMemo(() => {
+    const groups = suggestQuestions(schema, 6, answeredTables);
+    // The one just answered is not a next question.
+    return groups.map(g => ({ ...g, ideas: g.ideas.filter(i => i.text !== result?.title) }));
+  }, [schema, answeredTables, result?.title]);
+  const ideasSection = dbConnected && (
+    <QuestionIdeas
+      title={result ? 'Ask next' : 'Questions your data can answer'}
+      groups={ideas}
+      busy={busy}
+      onAsk={askIdea}
+    />
+  );
+
+  /** Width of everything before there is an answer: wide enough for three columns, short enough to read. */
+  const column = 'w-full max-w-[1180px] mx-auto px-6 lg:px-10';
 
   return (
-    <div className="h-full flex flex-col bg-card rounded-lg border border-border">
-      <div className="px-4 py-4 border-b border-border flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3 flex-wrap">
-          <h3 className="m-0 text-foreground text-base font-semibold">Ask your data</h3>
-          <button
-            className={`btn btn-sm flex items-center gap-2 ${readOnlyLock ? 'btn-success' : 'btn-secondary'}`}
-            onClick={toggleLock}
-            title={
-              readOnlyLock
-                ? 'Disable to allow writes (INSERT/UPDATE/DELETE/DDL).'
-                : 'Enable to block any write/DDL.'
-            }
-          >
-            {readOnlyLock ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-            <span>{readOnlyLock ? 'Read-Only' : 'Full Access'}</span>
-          </button>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <button
-            className="btn btn-secondary btn-sm flex items-center gap-2"
-            onClick={() => setShowSaved(true)}
-            disabled={!dbConnected}
-            title="Questions you saved — the ones with SQL run without AI"
-          >
-            <BookmarkCheck className="w-4 h-4" />
-            <span>Saved{saved.questions.length > 0 ? ` (${saved.questions.length})` : ''}</span>
-          </button>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={() => setShowSettings(true)}
-            title="AI Provider Settings"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={refreshSchema}
-            disabled={!dbConnected}
-          >
-            <RefreshCw className="w-4 h-4 mr-2" />
-            Refresh Schema
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 px-4 py-4 overflow-y-auto min-h-0">
-        {dbConnected && !aiReady && inputMode === 'ask' && (
-          <div className="mb-4 flex items-center gap-3 px-3 py-2 rounded-lg border border-warning/40 bg-warning/10 text-warning text-sm">
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span className="flex-1">
-              No AI provider configured yet — set one up to turn new questions into SQL.
-              Saved questions and your own SQL still work.
-            </span>
-            <button className="btn btn-warning btn-sm" onClick={() => setShowSettings(true)}>
-              Configure AI
-            </button>
-          </div>
+    <div className="h-full flex flex-col overflow-y-auto bg-card">
+      <div className={result ? 'shrink-0 px-6 pt-4 pb-3 border-b border-border' : `shrink-0 pt-[10vh] pb-10 ${column}`}>
+        {!result && (
+          <h1 className="m-0 mb-5 text-3xl font-semibold tracking-tight text-foreground">
+            {dbConnected ? 'What do you want to know?' : 'Connect a database to start'}
+          </h1>
         )}
+        {dbConnected ? (
+          <div className="flex flex-col gap-3">
+            {inputMode === 'ask' ? questionBox : sqlSection}
 
-        {inputMode === 'ask' ? (
-          <div className="mb-5">
-            <div className="text-sm font-semibold text-muted-foreground mb-2">
-              Ask a question in plain English (type @ to pick a table)
-            </div>
-            <div className="relative">
-              <textarea
-                className="w-full bg-surface-inset border border-border rounded-lg px-3 py-2 text-foreground placeholder:text-muted-foreground/70 resize-none focus:outline-none focus:border-primary"
-                placeholder="e.g., 'Show me all users from @users created last week'"
-                value={naturalQuery}
-                onChange={handleInputChange}
-                onKeyDown={handleKeyDown}
-                disabled={!dbConnected}
-                rows={4}
+            {!aiReady && inputMode === 'ask' && (
+              <div className="flex items-center gap-3 px-4 py-2.5 rounded-lg border border-warning/40 bg-warning/10 text-sm">
+                <Sparkles className="w-4 h-4 shrink-0 text-warning" />
+                <span className="flex-1 text-foreground">
+                  New questions need an AI provider. Saved questions and your own SQL work without one.
+                </span>
+                <button className="btn btn-secondary btn-sm" onClick={() => setShowSettings(true)}>
+                  Set up AI
+                </button>
+              </div>
+            )}
+
+            {inputMode === 'ask' && matchOffer && (
+              <SavedMatchCard
+                matches={matchOffer.matches}
+                aiReady={aiReady}
+                busy={busy}
+                onRun={q => runSaved(q, matchOffer.text)}
+                onAskAi={() => void handleAsk({ skipSaved: true })}
+                onDismiss={() => setMatchOffer(null)}
               />
-              {showSuggestions && filteredSuggestions.length > 0 && (
-                <div className="absolute top-full left-0 right-0 mt-1 bg-card border border-border rounded-lg max-h-48 overflow-y-auto z-20 shadow-xl">
-                  {filteredSuggestions.map((table, idx) => (
-                    <div
-                      key={table}
-                      className={`px-3 py-2 cursor-pointer flex items-center gap-2 ${idx === activeSuggestion ? 'bg-accent' : 'hover:bg-secondary'}`}
-                      onMouseEnter={() => setActiveSuggestion(idx)}
-                      onClick={() => handleSuggestionSelect(table)}
-                    >
-                      <MessageSquare size={14} className="text-primary" />
-                      <span className="text-sm text-muted-foreground">{table}</span>
-                      {idx === activeSuggestion && (
-                        <span className="ml-auto text-xs text-muted-foreground">Press Enter</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-2 mt-2 flex-wrap">
-              <button
-                className="btn btn-primary"
-                onClick={() => handleAsk()}
-                disabled={!canAsk}
-                title="Checks your saved questions first, then asks the AI (Ctrl+Enter)"
-              >
-                {isGenerating ? 'Drafting SQL...' : 'Ask'}
-              </button>
-              {/* Before any SQL exists, Save sits here; afterwards it moves next to Run. */}
-              {!showDraftBelow && saveButton}
-              <span className="ml-auto">{modeSwitch}</span>
-            </div>
-            {!showDraftBelow && saveForm}
+            )}
+
+            {inputMode === 'ask' && help && (
+              <HelpCard
+                kind={help.kind}
+                near={help.near}
+                onRunSaved={q => runSaved(q, help.text)}
+                onWriteSql={() => switchMode('sql')}
+                onConfigureAi={() => setShowSettings(true)}
+                onDismiss={() => setHelp(null)}
+              />
+            )}
+
+            {showDraftBelow && sqlSection}
           </div>
         ) : (
-          <div className="mb-5">
-            <div className="text-sm font-semibold text-muted-foreground mb-2 flex items-center gap-2">
-              {draftOrigin === 'saved' ? (
-                <BookmarkCheck className="w-4 h-4 text-primary shrink-0" />
-              ) : (
-                <Code2 className="w-4 h-4 shrink-0" />
-              )}
-              <span className="truncate">{draftLabel}</span>
-            </div>
-            {sqlEditor}
-          </div>
-        )}
-
-        {inputMode === 'ask' && matchOffer && (
-          <SavedMatchCard
-            matches={matchOffer.matches}
-            aiReady={aiReady}
-            busy={isExecuting || isGenerating}
-            onRun={q => runSaved(q, matchOffer.text)}
-            onAskAi={() => handleAsk({ skipSaved: true })}
-            onDismiss={() => setMatchOffer(null)}
-          />
-        )}
-
-        {inputMode === 'ask' && help && (
-          <HelpCard
-            kind={help.kind}
-            near={help.near}
-            onRunSaved={q => runSaved(q, help.text)}
-            onWriteSql={() => switchMode('sql')}
-            onConfigureAi={() => setShowSettings(true)}
-            onDismiss={() => setHelp(null)}
-          />
-        )}
-
-        {showDraftBelow && (
-          <div className="mb-5">
-            <div className="text-sm font-semibold text-muted-foreground mb-2 flex items-center gap-2 min-w-0">
-              {draftOrigin === 'saved' ? (
-                <BookmarkCheck className="w-4 h-4 text-primary shrink-0" />
-              ) : draftOrigin === 'ai' ? (
-                <Sparkles className="w-4 h-4 shrink-0" />
-              ) : (
-                <Code2 className="w-4 h-4 shrink-0" />
-              )}
-              <span className="truncate">{draftLabel}</span>
-              {draftOrigin === 'ai' && performanceMetrics && (
-                <span className="px-2 py-1 rounded-full text-xs font-medium">
-                  {performanceMetrics.approach === 'strategic' ? (
-                    <span className="text-success inline-flex items-center">
-                      <Zap className="w-3 h-3 mr-1" />Filtered
-                    </span>
-                  ) : (
-                    <span className="text-muted-foreground inline-flex items-center">
-                      <Turtle className="w-3 h-3 mr-1" />Full schema
-                    </span>
-                  )}
-                </span>
-              )}
-            </div>
-            {sqlEditor}
-          </div>
-        )}
-
-        {queryMeta && (
-          <ResultsBlock
-            success={queryMeta.success}
-            message={queryMeta.message}
-            rowCount={queryMeta.rowCount}
-            executionMs={queryMeta.executionMs}
-            columns={queryColumns}
-            visibleRows={visibleRows}
-            page={page}
-            totalPages={totalPages}
-            onPrev={() => setPage(p => Math.max(0, p - 1))}
-            onNext={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-            onExport={exportResults}
-            onClear={clearResults}
-          />
-        )}
-
-        {!dbConnected && (
-          <div className="text-center text-muted-foreground py-8">
-            Connect to a database to start asking questions
-          </div>
+          <>
+            <p className="mt-0 mb-5 text-base text-muted-foreground max-w-[60ch]">
+              IntelQuery reads its tables and columns, then answers questions about it in plain English. It works with
+              PostgreSQL, MySQL and SQLite.
+            </p>
+            <button className="btn btn-primary" onClick={onOpenConnections}>
+              Choose a connection
+            </button>
+          </>
         )}
       </div>
+
+      {result ? (
+        <section
+          ref={answerRef}
+          aria-label="Answer"
+          aria-busy={isExecuting}
+          // The floor keeps a chart usable in a short window; the page scrolls instead.
+          className={`flex-1 min-h-[440px] transition-opacity ${isExecuting ? 'opacity-60' : ''}`}
+        >
+          <ResultsView
+            result={result}
+            busy={isExecuting}
+            onLoadAll={() => void runQuery(result.sql, result.title, true)}
+            onExport={exportResults}
+            next={ideasSection}
+          />
+        </section>
+      ) : (
+        dbConnected && (
+          <div className={`${column} pb-10 flex flex-col gap-9`}>
+            <SavedShortcuts busy={busy} onRun={q => runSaved(q)} onViewAll={() => setShowSaved(true)} />
+            {ideasSection}
+          </div>
+        )
+      )}
 
       {showSaved && (
         <SavedQuestionsPanel
@@ -949,143 +1028,5 @@ const NLQInterface: React.FC = () => {
     </div>
   );
 };
-
-interface ResultsBlockProps {
-  success: boolean;
-  message?: string;
-  rowCount: number;
-  executionMs: number;
-  columns: TableColumn[];
-  visibleRows: Row[];
-  page: number;
-  totalPages: number;
-  onPrev: () => void;
-  onNext: () => void;
-  onExport: () => void;
-  onClear: () => void;
-}
-
-const ResultsBlock = React.memo<ResultsBlockProps>(
-  ({
-    success,
-    message,
-    rowCount,
-    executionMs,
-    columns,
-    visibleRows,
-    page,
-    totalPages,
-    onPrev,
-    onNext,
-    onExport,
-    onClear,
-  }) => {
-    if (!success) {
-      return (
-        <div className="mb-5">
-          <div className="text-sm font-semibold text-muted-foreground mb-2 flex items-center gap-2">
-            <span>Query Results</span>
-            <span className="text-xs text-muted-foreground">
-              (failed after {formatMs(executionMs)})
-            </span>
-          </div>
-          <div className="bg-destructive/10 border border-destructive rounded-lg px-4 py-4 text-destructive whitespace-pre-wrap break-words">
-            {message ?? 'Query execution failed'}
-          </div>
-        </div>
-      );
-    }
-    if (rowCount === 0 || columns.length === 0) {
-      return (
-        <div className="mb-5">
-          <div className="text-sm font-semibold text-muted-foreground mb-2 flex items-center gap-2">
-            <span>Query Results</span>
-            <span className="text-xs text-muted-foreground">
-              (no rows · {formatMs(executionMs)})
-            </span>
-          </div>
-          <div className="bg-surface-inset border border-border rounded-lg px-4 py-6 text-center text-muted-foreground">
-            {message ?? 'Query executed - no rows returned'}
-          </div>
-        </div>
-      );
-    }
-
-    return (
-      <div className="mb-5">
-        <div className="text-sm font-semibold text-muted-foreground mb-2 flex items-center gap-2">
-          <span>Query Results</span>
-          <span className="text-xs text-muted-foreground">
-            ({rowCount} rows · {formatMs(executionMs)} · page {page + 1} of {totalPages})
-          </span>
-        </div>
-        <div className="bg-surface-inset border border-border rounded-lg overflow-hidden">
-          <div className="overflow-auto max-h-[50vh]">
-            <table className="w-full text-sm border-collapse">
-              <thead className="bg-card sticky top-0 z-10">
-                <tr>
-                  {columns.map(c => (
-                    <th
-                      key={c.name}
-                      className="px-3 py-2 text-left text-muted-foreground font-medium border-b border-border whitespace-nowrap"
-                    >
-                      {c.name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visibleRows.map((row, idx) => (
-                  <tr key={idx} className="border-t border-border hover:bg-accent">
-                    {row.map((cell, cellIdx) => (
-                      <td
-                        key={cellIdx}
-                        className={`px-3 py-2 max-w-xs overflow-hidden text-ellipsis whitespace-nowrap ${cell === null ? 'text-muted-foreground/60 italic' : 'text-muted-foreground'}`}
-                        title={cellText(cell)}
-                      >
-                        {cellText(cell)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="flex items-center justify-between p-3 border-t border-border flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={onPrev}
-                disabled={page === 0}
-              >
-                Previous
-              </button>
-              <span className="text-xs text-muted-foreground">
-                {page + 1} / {totalPages}
-              </span>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={onNext}
-                disabled={page >= totalPages - 1}
-              >
-                Next
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <button className="btn btn-secondary" onClick={onExport}>
-                <Download className="w-4 h-4 mr-2" />
-                Export CSV
-              </button>
-              <button className="btn btn-secondary" onClick={onClear}>
-                Clear Results
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-);
-ResultsBlock.displayName = 'ResultsBlock';
 
 export default NLQInterface;
