@@ -80,7 +80,7 @@ You stay in control. The SQL is always shown, the query is gated by a read-only 
 
 ### Prerequisites
 - Node.js 18+ and npm
-- Rust toolchain (stable)
+- Rust 1.99 (`rustup default 1.99.1`); 1.100 and later cannot build sqlx 0.7
 - On Windows: Visual Studio Build Tools (for the Tauri Rust compiler)
 
 ### Run in development
@@ -280,7 +280,7 @@ cargo check            # (in src-tauri/) type-check the backend
 
 ### Build requirements
 - Windows 10+ / macOS 11+ / a modern Linux desktop
-- Rust stable toolchain
+- Rust 1.99 toolchain
 - 2–3 GB free disk for the Cargo build cache
 
 ---

@@ -79,8 +79,9 @@ jobs:
           node-version: "20"
           cache: "npm"
 
+      # Pinned: Rust 1.100 and later reject sqlx 0.7. Upgrade sqlx before raising this.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.99.1
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
