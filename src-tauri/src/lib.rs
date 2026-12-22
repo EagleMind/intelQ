@@ -7,7 +7,9 @@ use sqlx::mysql::{MySqlPool, MySqlRow};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use sqlx::types::chrono::{NaiveDate, NaiveDateTime, NaiveTime};
-use chrono::Utc;
+use sqlx::types::BigDecimal;
+use chrono::{DateTime, Utc};
+use futures_util::stream::{BoxStream, TryStreamExt};
 use sqlx::{Column, Row};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -162,6 +164,9 @@ pub struct TablesResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryRequest {
     pub sql_query: String,
+    /// Stop reading after this many rows. Omitted: read everything.
+    #[serde(default)]
+    pub max_rows: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +186,9 @@ pub struct QueryResult {
     pub rows: Option<Vec<Vec<Option<String>>>>,
     pub message: Option<String>,
     pub row_count: Option<i64>,
+    /// True when `max_rows` stopped the read and the query had more rows.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +285,34 @@ fn sqlite_cell(row: &SqliteRow, idx: usize) -> Option<String> {
     }
 }
 
+/// Postgres sends NUMERIC in groups of four digits, so 12.5 arrives as "12.5000".
+fn trim_decimal(s: String) -> String {
+    if s.contains('.') && !s.contains(['e', 'E']) {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
+/// DECIMAL/NUMERIC (what SUM and AVG return on Postgres and MySQL) and
+/// timezone-aware timestamps. None of the plain types decode these, so without
+/// this step they come back as NULL. Outer `None` means "not one of these types".
+fn try_decimal_or_timestamp<R, DB>(row: &R, idx: usize) -> Option<Option<String>>
+where
+    R: Row<Database = DB>,
+    DB: sqlx::Database,
+    usize: sqlx::ColumnIndex<R>,
+    for<'r> BigDecimal: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+    for<'r> DateTime<Utc>: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+{
+    if let Ok(v) = row.try_get::<Option<BigDecimal>, _>(idx) {
+        return Some(v.map(|d| trim_decimal(d.to_string())));
+    }
+    row.try_get::<Option<DateTime<Utc>>, _>(idx)
+        .ok()
+        .map(|v| v.map(|t| t.format("%Y-%m-%d %H:%M:%S%.f+00:00").to_string()))
+}
+
 fn pg_cell(row: &PgRow, idx: usize) -> Option<String> {
     let v = try_cell!(
         row,
@@ -294,6 +330,9 @@ fn pg_cell(row: &PgRow, idx: usize) -> Option<String> {
         uuid::Uuid,
     );
     if v.is_some() {
+        return v;
+    }
+    if let Some(v) = try_decimal_or_timestamp(row, idx) {
         return v;
     }
     try_blob::<_, sqlx::Postgres>(row, idx).unwrap_or(None)
@@ -316,6 +355,9 @@ fn mysql_cell(row: &MySqlRow, idx: usize) -> Option<String> {
         NaiveTime,
     );
     if v.is_some() {
+        return v;
+    }
+    if let Some(v) = try_decimal_or_timestamp(row, idx) {
         return v;
     }
     try_blob::<_, sqlx::MySql>(row, idx).unwrap_or(None)
@@ -380,6 +422,23 @@ fn mysql_rows_to_values(rows: &[MySqlRow], n_cols: usize) -> Vec<Vec<Option<Stri
 // ---------------------------------------------------------------------------
 
 struct DatabaseManager;
+
+/// Collect a row stream, stopping once `max` rows are held and one more exists.
+/// The cap is applied while reading, not by rewriting the SQL, so it works the
+/// same for every dialect and statement shape.
+async fn take_rows<R>(
+    mut stream: BoxStream<'_, sqlx::Result<R>>,
+    max: Option<usize>,
+) -> sqlx::Result<(Vec<R>, bool)> {
+    let mut rows = Vec::new();
+    while let Some(row) = stream.try_next().await? {
+        if max.is_some_and(|m| rows.len() >= m) {
+            return Ok((rows, true));
+        }
+        rows.push(row);
+    }
+    Ok((rows, false))
+}
 
 impl DatabaseManager {
     fn build_connection_string(config: &DatabaseConfig) -> Result<String> {
@@ -756,7 +815,13 @@ impl DatabaseManager {
         }
     }
 
-    async fn execute_query(pool: &DatabasePool, sql: &str) -> Result<QueryResult> {
+    /// Run any SQL. `max_rows` stops reading after that many rows and flags the
+    /// result as truncated; `None` reads everything.
+    async fn execute_query(
+        pool: &DatabasePool,
+        sql: &str,
+        max_rows: Option<usize>,
+    ) -> Result<QueryResult> {
         let sql = sql.trim();
         if sql.is_empty() {
             return Ok(QueryResult {
@@ -765,27 +830,28 @@ impl DatabaseManager {
                 rows: None,
                 message: Some("Query is empty".to_string()),
                 row_count: Some(0),
+                truncated: false,
             });
         }
 
         match pool {
             DatabasePool::Sqlite(p) => {
-                let rows = sqlx::query(sql).fetch_all(p).await?;
+                let (rows, truncated) = take_rows(sqlx::query(sql).fetch(p), max_rows).await?;
                 let columns = rows.first().map(columns_from_sqlite_row).unwrap_or_default();
                 let values = sqlite_rows_to_values(&rows, columns.len());
-                Ok(query_result_ok(columns, values))
+                Ok(query_result_ok(columns, values, truncated))
             }
             DatabasePool::Postgres(p) => {
-                let rows = sqlx::query(sql).fetch_all(p).await?;
+                let (rows, truncated) = take_rows(sqlx::query(sql).fetch(p), max_rows).await?;
                 let columns = rows.first().map(columns_from_pg_row).unwrap_or_default();
                 let values = pg_rows_to_values(&rows, columns.len());
-                Ok(query_result_ok(columns, values))
+                Ok(query_result_ok(columns, values, truncated))
             }
             DatabasePool::MySQL(p) => {
-                let rows = sqlx::query(sql).fetch_all(p).await?;
+                let (rows, truncated) = take_rows(sqlx::query(sql).fetch(p), max_rows).await?;
                 let columns = rows.first().map(columns_from_mysql_row).unwrap_or_default();
                 let values = mysql_rows_to_values(&rows, columns.len());
-                Ok(query_result_ok(columns, values))
+                Ok(query_result_ok(columns, values, truncated))
             }
             DatabasePool::None => Ok(QueryResult {
                 success: false,
@@ -793,13 +859,19 @@ impl DatabaseManager {
                 rows: None,
                 message: Some("No database connection".to_string()),
                 row_count: Some(0),
+                truncated: false,
             }),
         }
     }
 }
 
-fn query_result_ok(columns: Vec<TableColumn>, values: Vec<Vec<Option<String>>>) -> QueryResult {
+fn query_result_ok(
+    columns: Vec<TableColumn>,
+    values: Vec<Vec<Option<String>>>,
+    truncated: bool,
+) -> QueryResult {
     QueryResult {
+        truncated,
         success: true,
         row_count: Some(values.len() as i64),
         columns: Some(columns),
@@ -967,10 +1039,12 @@ async fn execute_query(
                 rows: None,
                 message: Some(msg),
                 row_count: Some(0),
+                truncated: false,
             });
         }
     };
-    DatabaseManager::execute_query(&pool, &request.sql_query)
+    let max_rows = request.max_rows.and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0);
+    DatabaseManager::execute_query(&pool, &request.sql_query, max_rows)
         .await
         .map_err(|e| format!("Query execution failed: {}", e))
 }
@@ -1678,5 +1752,86 @@ mod cell_tests {
     async fn untyped_column_uses_each_value_type() {
         let r = cells(&rows("SELECT untyped FROM t ORDER BY id").await);
         assert_eq!(r, vec![vec![s("free text")], vec![s("42")], vec![None]]);
+    }
+
+    async fn sqlite_pool() -> DatabasePool {
+        DatabasePool::Sqlite(
+            SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap(),
+        )
+    }
+
+    const TEN_ROWS: &str =
+        "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10) SELECT n FROM c";
+
+    #[tokio::test]
+    async fn row_cap_flags_only_results_that_have_more() {
+        let pool = sqlite_pool().await;
+        for (max, rows, truncated) in
+            [(Some(4), 4, true), (Some(10), 10, false), (Some(11), 10, false), (None, 10, false)]
+        {
+            let r = DatabaseManager::execute_query(&pool, TEN_ROWS, max).await.unwrap();
+            assert_eq!(r.row_count, Some(rows), "max {:?}", max);
+            assert_eq!(r.truncated, truncated, "max {:?}", max);
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_is_reusable_after_a_capped_read() {
+        let pool = sqlite_pool().await;
+        DatabaseManager::execute_query(&pool, TEN_ROWS, Some(1)).await.unwrap();
+        let r = DatabaseManager::execute_query(&pool, "SELECT 7 AS x", Some(5)).await.unwrap();
+        assert_eq!(r.rows.unwrap(), vec![vec![s("7")]]);
+    }
+
+    /// Needs a server: `INTELQ_TEST_PG=postgres://... cargo test -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn postgres_aggregates_and_timestamptz_are_not_null() {
+        let url = std::env::var("INTELQ_TEST_PG").expect("INTELQ_TEST_PG");
+        let pool = DatabasePool::Postgres(PgPool::connect(&url).await.unwrap());
+        let r = DatabaseManager::execute_query(
+            &pool,
+            "SELECT SUM(n::bigint) AS total, AVG(n) AS mean, 12.50::numeric AS price, \
+             '2024-03-01 10:00:00+02'::timestamptz AS at, NULL::numeric AS nothing, \
+             1200000::numeric AS round, 0.00012::numeric AS tiny, (-7.0)::numeric AS neg \
+             FROM generate_series(1, 4) n",
+            None,
+        )
+        .await
+        .unwrap();
+        let row = &r.rows.unwrap()[0];
+        assert_eq!(row[0], s("10"));
+        assert!(row[1].as_deref().unwrap().starts_with("2.5"));
+        assert_eq!(row[2], s("12.5"));
+        assert_eq!(row[3], s("2024-03-01 08:00:00+00:00"));
+        assert_eq!(row[4], None);
+        assert_eq!(row[5..], [s("1200000"), s("0.00012"), s("-7")]);
+
+        let big = "SELECT * FROM generate_series(1, 200000) n";
+        let r = DatabaseManager::execute_query(&pool, big, Some(1000)).await.unwrap();
+        assert_eq!((r.row_count, r.truncated), (Some(1000), true));
+        let r = DatabaseManager::execute_query(&pool, "SELECT 7 AS x", Some(5)).await.unwrap();
+        assert_eq!(r.rows.unwrap(), vec![vec![s("7")]]);
+    }
+
+    /// Needs a server: `INTELQ_TEST_MYSQL=mysql://... cargo test -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn mysql_aggregates_are_not_null() {
+        let url = std::env::var("INTELQ_TEST_MYSQL").expect("INTELQ_TEST_MYSQL");
+        let pool = DatabasePool::MySQL(MySqlPool::connect(&url).await.unwrap());
+        let r = DatabaseManager::execute_query(
+            &pool,
+            "SELECT SUM(n) AS total, CAST(12.5 AS DECIMAL(10,2)) AS price \
+             FROM (SELECT 4 AS n UNION ALL SELECT 6) t",
+            Some(1000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.rows.unwrap()[0], vec![s("10"), s("12.5")]);
     }
 }
