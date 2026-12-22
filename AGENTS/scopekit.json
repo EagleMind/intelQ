@@ -31,14 +31,18 @@
       "globs": [
         "src/components/NLQInterface.tsx",
         "src/components/HelpCard.tsx",
+        "src/components/QuestionIdeas.tsx",
+        "src/utils/questionIdeas.ts",
+        "src/utils/questionIdeas.test.ts",
         "src/components/AiProviderForm.tsx",
         "src/services/llm.ts",
+        "src/services/llm.test.ts",
         "src/store/AiSettingsContext.tsx",
         "src/utils/sqlSafetyAnalyzer.ts",
         "src-tauri/src/claude.rs",
         "src-tauri/src/mcp.rs"
       ],
-      "deps": ["MOD-001", "MOD-004", "MOD-006", "MOD-009"]
+      "deps": ["MOD-001", "MOD-004", "MOD-006", "MOD-009", "MOD-010"]
     },
     {
       "id": "MOD-004",
@@ -74,6 +78,7 @@
       "name": "App Shell & Routing",
       "globs": [
         "src/App.tsx",
+        "src/components/TitleBar.tsx",
         "src/main.tsx",
         "src/components/DataExplorer.tsx"
       ],
@@ -99,6 +104,14 @@
         "src/utils/questionMatch.test.ts"
       ],
       "deps": ["MOD-001", "MOD-004"]
+    },
+    {
+      "id": "MOD-010",
+      "name": "Query Results & Charts",
+      "globs": [
+        "src/components/results/**"
+      ],
+      "deps": ["MOD-006"]
     }
   ],
   "sharedContracts": [

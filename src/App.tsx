@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Tag } from 'lucide-react';
+import { ChevronDown, CloudUpload, Database, Unplug } from 'lucide-react';
+import TitleBar from './components/TitleBar';
 import DataExplorer from './components/DataExplorer';
 import NLQInterface from './components/NLQInterface';
 import ConnectionsManager from './components/ConnectionsManager';
@@ -9,29 +10,62 @@ import AnnotationPanel from './components/annotations/AnnotationPanel';
 import { sync } from './services/sync';
 import { DbProvider, useDb } from './store/DbContext';
 import { AiSettingsProvider, useAiSettings } from './store/AiSettingsContext';
-import { AnnotationProvider, useAnnotations } from './store/AnnotationContext';
+import { AnnotationProvider } from './store/AnnotationContext';
 import { SavedQuestionsProvider } from './store/SavedQuestionsContext';
 import { ThemeProvider } from '@/components/theme-provider';
 import { ThemeToggle } from '@/components/theme-toggle';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import './index.css';
 
-const Workspace: React.FC = () => (
-  <div className="h-full flex gap-4 p-4">
-    <div className="w-[280px] shrink-0">
+const Workspace: React.FC<{ onOpenConnections: () => void }> = ({ onOpenConnections }) => (
+  <div className="h-full flex">
+    <div className="w-[240px] shrink-0 border-r border-border">
       <DataExplorer />
     </div>
     <div className="flex-1 min-w-0">
-      <NLQInterface />
+      <NLQInterface onOpenConnections={onOpenConnections} />
     </div>
   </div>
 );
 
+/** Which database is connected, and the two things you can do about it. */
+const ConnectionMenu: React.FC<{ onManage: () => void }> = ({ onManage }) => {
+  const { status, disconnect } = useDb();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className="btn btn-ghost btn-sm">
+        <span className={`w-2 h-2 rounded-full shrink-0 ${status.connected ? 'bg-success' : 'bg-destructive'}`} />
+        <span className="truncate max-w-[260px]">
+          {status.connected ? status.connectionName ?? 'Connected' : 'Not connected'}
+        </span>
+        <ChevronDown className="w-3.5 h-3.5 text-muted-foreground" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuItem onSelect={onManage}>
+          <Database />
+          Manage connections
+        </DropdownMenuItem>
+        {status.connected && (
+          <DropdownMenuItem onSelect={() => void disconnect()}>
+            <Unplug />
+            Disconnect
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
+
 const ONBOARDING_DONE_KEY = 'onboarding_done';
 
 const Shell: React.FC = () => {
-  const { status, statusMessage, isLoading, initializing, disconnect } = useDb();
+  const { statusMessage, isLoading, initializing } = useDb();
   const { loaded: aiLoaded } = useAiSettings();
-  const { openPanel } = useAnnotations();
   const [showConnectionsManager, setShowConnectionsManager] = useState(false);
   const [showSync, setShowSync] = useState(false);
 
@@ -65,64 +99,32 @@ const Shell: React.FC = () => {
 
   return (
     <div className="h-screen flex flex-col bg-background">
-      <header className="bg-card border-b border-border px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <h1 className="text-xl font-bold text-foreground">IntelQuery</h1>
-          <span className="text-sm text-muted-foreground">Database Query Tool</span>
-        </div>
-        <div className="flex gap-2 items-center">
-          {showWorkspace && (
-            <>
-              {status.connected && (
-                <button className="btn btn-secondary btn-sm" onClick={disconnect}>
-                  Disconnect
-                </button>
-              )}
+      <TitleBar
+        left={showWorkspace && <ConnectionMenu onManage={() => setShowConnectionsManager(true)} />}
+        right={
+          <>
+            {showWorkspace && (
               <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => setShowConnectionsManager(true)}
+                className="btn btn-ghost btn-sm"
+                onClick={() => setShowSync(true)}
+                title="Back up your connections and saved questions"
               >
-                Manage Connections
-              </button>
-              {status.connected && (
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => openPanel()}
-                  title="Add annotations to tables and columns"
-                >
-                  <Tag className="w-4 h-4 mr-2" />
-                  Annotate
-                </button>
-              )}
-              <button className="btn btn-secondary btn-sm" onClick={() => setShowSync(true)}>
+                <CloudUpload className="w-4 h-4" />
                 Sync
               </button>
-            </>
-          )}
-          <ThemeToggle />
-        </div>
-      </header>
+            )}
+            <ThemeToggle />
+          </>
+        }
+      />
 
-      <div className="h-px bg-primary"></div>
-
-      <div className="bg-card border-b border-border px-6 py-3 flex items-center gap-3">
-        <div
-          className={`w-3 h-3 rounded-full ${status.connected ? 'bg-success' : 'bg-destructive'}`}
-        ></div>
-        <span className="text-sm text-foreground">
-          {status.connected
-            ? `Connected to ${status.connectionName ?? 'database'}`
-            : 'Not connected to database'}
-        </span>
-      </div>
-
-      <main className="flex-1 bg-background overflow-hidden">
+      <main className="flex-1 min-h-0 bg-background overflow-hidden">
         {booting ? (
           <div className="h-full flex items-center justify-center">
             <div className="spinner"></div>
           </div>
         ) : showWorkspace ? (
-          <Workspace />
+          <Workspace onOpenConnections={() => setShowConnectionsManager(true)} />
         ) : (
           <SetupGuide
             onOpenConnections={() => setShowConnectionsManager(true)}
@@ -131,17 +133,9 @@ const Shell: React.FC = () => {
         )}
       </main>
 
-      <div className="h-px bg-primary"></div>
-
-      <footer className="bg-card border-t border-border px-6 py-2">
-        <div className="flex items-center gap-3">
-          {isLoading && (
-            <div className="loading-spinner">
-              <div className="spinner"></div>
-            </div>
-          )}
-          <span className="status-message text-sm text-muted-foreground">{statusMessage}</span>
-        </div>
+      <footer className="shrink-0 h-7 bg-card border-t border-border px-4 flex items-center gap-2" role="status">
+        {isLoading && <div className="spinner w-3 h-3"></div>}
+        <span className="text-xs text-muted-foreground truncate">{statusMessage}</span>
       </footer>
 
       {showConnectionsManager && (

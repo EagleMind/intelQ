@@ -26,8 +26,9 @@ export const api = {
   refreshSchema: () => safeInvoke<SchemaResponse>('refresh_schema'),
   getFilteredSchema: (tables: string[]) =>
     safeInvoke<string>('get_filtered_schema', { tables }),
-  execute: (sql_query: string) =>
-    safeInvoke<QueryResult>('execute_query', { request: { sql_query } }),
+  /** `maxRows` stops reading there and sets `truncated`. Omit it to read every row. */
+  execute: (sql_query: string, maxRows?: number) =>
+    safeInvoke<QueryResult>('execute_query', { request: { sql_query, max_rows: maxRows ?? null } }),
   getTableData: (tableName: string, limit: number, offset: number) =>
     safeInvoke<TableDataResponse>('get_table_data', { tableName, limit, offset }),
 

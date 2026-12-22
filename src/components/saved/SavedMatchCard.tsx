@@ -23,7 +23,7 @@ const SavedMatchCard: React.FC<Props> = ({ matches, aiReady, busy, onRun, onAskA
   const hasSql = best.question.sql.trim().length > 0;
 
   return (
-    <div className="mb-5 rounded-lg border border-primary/40 bg-primary/10 px-4 py-3">
+    <div className="rounded-lg border border-primary/40 bg-primary/10 px-4 py-3">
       <div className="flex items-start gap-3">
         <BookmarkCheck className="w-5 h-5 text-primary shrink-0 mt-0.5" />
         <div className="flex-1 min-w-0">
@@ -37,12 +37,12 @@ const SavedMatchCard: React.FC<Props> = ({ matches, aiReady, busy, onRun, onAskA
 
           <div className="flex gap-2 mt-3 flex-wrap">
             <button className="btn btn-primary btn-sm" onClick={() => onRun(best.question)} disabled={busy}>
-              <Play className="w-4 h-4 mr-1" />
+              <Play className="w-4 h-4" />
               {hasSql ? 'Run saved' : 'Use this question'}
             </button>
             {aiReady && hasSql && (
               <button className="btn btn-secondary btn-sm" onClick={onAskAi} disabled={busy}>
-                <Sparkles className="w-4 h-4 mr-1" />
+                <Sparkles className="w-4 h-4" />
                 Ask AI anyway
               </button>
             )}

@@ -28,7 +28,7 @@ const REFUSAL_HELP: Record<RefusalReason, { title: string; tip: string }> = {
   },
   ambiguous: {
     title: 'The question can be read more than one way.',
-    tip: "Name the table with @table, or add a time range like 'last week'.",
+    tip: "Say what the unclear part means, like 'active means logged in this month', or tag a table with @.",
   },
   non_sql_task: {
     title: 'That task needs more than a database query.',
@@ -65,7 +65,7 @@ const HelpCard: React.FC<Props> = ({ kind, near, onRunSaved, onWriteSql, onConfi
       : REFUSAL_HELP[kind];
 
   return (
-    <div className="mb-5 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3">
+    <div className="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3">
       <div className="flex items-start gap-3">
         <Info className="w-5 h-5 text-warning shrink-0 mt-0.5" />
         <div className="flex-1 min-w-0">
@@ -92,12 +92,12 @@ const HelpCard: React.FC<Props> = ({ kind, near, onRunSaved, onWriteSql, onConfi
 
           <div className="flex gap-2 mt-3 flex-wrap">
             <button className="btn btn-secondary btn-sm" onClick={onWriteSql}>
-              <Code2 className="w-4 h-4 mr-1" />
+              <Code2 className="w-4 h-4" />
               Write SQL instead
             </button>
             {kind === 'no_ai' && (
               <button className="btn btn-warning btn-sm" onClick={onConfigureAi}>
-                <Settings className="w-4 h-4 mr-1" />
+                <Settings className="w-4 h-4" />
                 Set up AI
               </button>
             )}

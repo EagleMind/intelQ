@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { RefreshCw, Tag } from 'lucide-react';
+import { RefreshCw, Search, Tag } from 'lucide-react';
 import { api } from '../services/api';
 import { useDb } from '../store/DbContext';
 import { useAnnotations } from '../store/AnnotationContext';
@@ -27,6 +27,7 @@ const DataExplorer: React.FC = () => {
   const [modalData, setModalData] = useState<TableSnapshot | null>(null);
   const [pageSize, setPageSize] = useState(50);
   const [searchTerm, setSearchTerm] = useState('');
+  const [tableFilter, setTableFilter] = useState('');
 
   const loadTableData = useCallback(
     async (tableName: string, limit = pageSize, offset = 0) => {
@@ -82,6 +83,11 @@ const DataExplorer: React.FC = () => {
     );
   }, [modalData, searchTerm]);
 
+  const visibleTables = useMemo(() => {
+    const needle = tableFilter.trim().toLowerCase();
+    return needle ? tables.filter(t => t.toLowerCase().includes(needle)) : tables;
+  }, [tables, tableFilter]);
+
   const exportTableData = () => {
     if (!modalData) return;
     const escape = (v: string) =>
@@ -101,55 +107,78 @@ const DataExplorer: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex flex-col bg-card rounded-lg border border-border">
-      <div className="px-4 py-4 border-b border-border flex items-center gap-3">
-        <h3 className="m-0 text-foreground text-base font-semibold">Data Explorer</h3>
+    <div className="h-full flex flex-col bg-card">
+      <div className="pl-4 pr-2 pt-3 pb-2 flex items-center gap-1">
+        <h2 className="m-0 text-foreground text-sm font-semibold flex-1">
+          Tables{' '}
+          {tables.length > 0 && <span className="font-normal text-muted-foreground">{tables.length}</span>}
+        </h2>
         <button
-          className="btn btn-secondary btn-sm"
-          onClick={refreshSchema}
-          disabled={!dbConnected}
-        >
-          <RefreshCw className="w-4 h-4 mr-2" />
-          Refresh
-        </button>
-        <button
-          className="btn btn-secondary btn-sm"
+          className="btn btn-ghost btn-icon"
           onClick={() => openPanel()}
           disabled={!dbConnected}
-          title="Add annotations to tables and columns"
+          title="Describe tables and columns"
+          aria-label="Describe tables and columns"
         >
-          <Tag className="w-4 h-4 mr-2" />
-          Annotate
+          <Tag className="w-4 h-4" />
+        </button>
+        <button
+          className="btn btn-ghost btn-icon"
+          onClick={refreshSchema}
+          disabled={!dbConnected}
+          title="Reload tables and columns"
+          aria-label="Reload tables and columns"
+        >
+          <RefreshCw className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="flex-1 px-4 py-4 overflow-y-auto min-h-0">
+      {tables.length > 8 && (
+        <div className="relative px-3 pb-2">
+          <Search className="w-3.5 h-3.5 absolute left-5.5 top-2 text-muted-foreground pointer-events-none" />
+          <input
+            className="w-full bg-surface-inset border border-border rounded-md pl-8 pr-2 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+            placeholder="Find a table"
+            aria-label="Find a table"
+            value={tableFilter}
+            onChange={e => setTableFilter(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') setTableFilter('');
+            }}
+          />
+        </div>
+      )}
+
+      <div className="flex-1 px-2 pb-2 overflow-y-auto min-h-0">
         {!dbConnected ? (
-          <div className="text-center text-muted-foreground py-8">
-            Connect to a database to explore tables
-          </div>
+          <p className="px-2 text-sm text-muted-foreground">Connect to a database to see its tables.</p>
         ) : tables.length === 0 ? (
-          <div className="text-center text-muted-foreground py-8">No tables found</div>
+          <p className="px-2 text-sm text-muted-foreground">This database has no tables.</p>
+        ) : visibleTables.length === 0 ? (
+          <p className="px-2 text-sm text-muted-foreground">No table matches “{tableFilter}”.</p>
         ) : (
-          <div className="space-y-1">
-            {tables.map(table => (
-              <div
-                key={table}
-                className="px-3 py-2 text-sm font-medium hover:bg-accent transition-colors cursor-pointer text-left rounded flex items-center gap-2 group"
-                onClick={() => loadTableData(table)}
-              >
-                <span className="flex-1">{table}</span>
-                <AnnotationBadge tableName={table} />
+          <ul className="list-none m-0 p-0">
+            {visibleTables.map(table => (
+              <li key={table} className="group flex items-center rounded-md hover:bg-accent focus-within:bg-accent">
                 <button
-                  className="opacity-0 group-hover:opacity-60 hover:!opacity-100 transition-opacity"
-                  onClick={e => { e.stopPropagation(); openPanel(table); }}
-                  title={`Annotate ${table}`}
+                  className="flex-1 min-w-0 px-2 py-1.5 text-sm text-foreground text-left flex items-center gap-2 cursor-pointer"
+                  onClick={() => loadTableData(table)}
+                  title={`Browse ${table}`}
                 >
-                  <Tag className="w-3 h-3 text-muted-foreground" />
+                  <span className="truncate">{table}</span>
+                  <AnnotationBadge tableName={table} />
                 </button>
-              </div>
+                <button
+                  className="p-1.5 mr-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                  onClick={() => openPanel(table)}
+                  title={`Describe ${table}`}
+                  aria-label={`Describe ${table}`}
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </div>
 

@@ -16,6 +16,8 @@ export interface QueryResult {
   rows?: Row[];
   message?: string;
   row_count?: number;
+  /** The row cap stopped the read; the query has more rows than `rows`. */
+  truncated?: boolean;
 }
 
 export interface TableDataResponse {

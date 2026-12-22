@@ -39,6 +39,7 @@ I will spawn an agent pre-loaded with the right context and scoped to the right 
 | MOD-007 | App Shell & Routing           | `MOD-007.md`       | `src/App.tsx`                            |
 | MOD-008 | Onboarding Guide              | `MOD-008.md`       | `src/components/SetupGuide.tsx`          |
 | MOD-009 | Saved Questions               | `MOD-009.md`       | `src/components/saved/`, `src-tauri/src/saved_questions.rs` |
+| MOD-010 | Query Results & Charts        | `MOD-010.md`       | `src/components/results/`                |
 
 ---
 
@@ -53,7 +54,9 @@ MOD-007 (App Shell)
   ├── MOD-003 (NLQ)
   │     ├── MOD-001
   │     ├── MOD-004
-  │     └── MOD-006
+  │     ├── MOD-006
+  │     └── MOD-010 (Results & Charts)
+  │           └── MOD-006
   ├── MOD-005 (R2 Backup)
   │     └── MOD-004
   ├── MOD-006 (UI & Theme)
