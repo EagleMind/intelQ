@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.2.0](https://github.com/EagleMind/intelQ/compare/v1.1.0...v1.2.0) (2026-12-22)
+
+
+### Features
+
+* new main screen built around the question ([7614cd3](https://github.com/EagleMind/intelQ/commit/7614cd33bc85bd6912f51f643315c30a42c2a17e))
+* replace the system title bar with the app's own ([7614cd3](https://github.com/EagleMind/intelQ/commit/7614cd33bc85bd6912f51f643315c30a42c2a17e))
+* show query results as charts ([7614cd3](https://github.com/EagleMind/intelQ/commit/7614cd33bc85bd6912f51f643315c30a42c2a17e))
+
+
+### Bug Fixes
+
+* answer loosely worded questions instead of calling them ambiguous ([1a23d24](https://github.com/EagleMind/intelQ/commit/1a23d241327c3d8c004caf411318f31bf96d6454))
+* give installers the release version ([ede57d8](https://github.com/EagleMind/intelQ/commit/ede57d8cf75f680e96427b96895f0139404a90fd))
+* show sums, averages, decimals and timestamps from Postgres and MySQL ([c0a1f38](https://github.com/EagleMind/intelQ/commit/c0a1f38e000cc2210feb72ef2df14ef4f432b8f9))
+
 ## [1.1.0](https://github.com/EagleMind/intelQ/compare/v1.0.4...v1.1.0) (2026-10-10)
 
 
