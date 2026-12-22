@@ -1,43 +1,14 @@
-name: Release
+name: Build check
 
 on:
   push:
-    branches:
-      - main
+    branches: [tmp/build-check]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  create-release:
-    runs-on: ubuntu-latest
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      # Create release using release-please (automatically bumps versions)
-      - uses: googleapis/release-please-action@v4
-        id: release
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          target-branch: main
-          release-type: node
-          include-component-in-tag: false
-
-      - name: Debug release outputs
-        run: |
-          echo "release_created: ${{ steps.release.outputs.release_created }}"
-          echo "tag_name: ${{ steps.release.outputs.tag_name }}"
-
   build-tauri:
-    needs: create-release
-    if: ${{ needs.create-release.outputs.release_created == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: tmp/build-check
 
       - name: Install dependencies (Ubuntu)
         if: matrix.platform == 'ubuntu-22.04'
@@ -121,33 +92,3 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*.exe
 
-  publish-release:
-    needs:
-      - create-release
-      - build-tauri
-    if: ${{ needs.create-release.outputs.release_created == 'true' }}
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Prepare release assets
-        run: |
-          mkdir -p release-assets
-          find artifacts -type f \( -name "*.dmg" -o -name "*.deb" -o -name "*.AppImage*" -o -name "*.msi" -o -name "*.exe" \) -exec cp {} release-assets/ \;
-          ls -la release-assets/
-
-      - name: Upload release assets
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ needs.create-release.outputs.tag_name }}
-          files: release-assets/*
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
